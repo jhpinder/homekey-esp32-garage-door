@@ -9,31 +9,31 @@
 #include <sodium/crypto_box.h>
 #include "HAP.h"
 #include "HomeSpan.h"
-#include "LockManager.hpp"
+#include "GarageDoorManager.hpp"
 #include "ConfigManager.hpp"
 #include "ReaderDataManager.hpp"
 #include "HK_HomeKit.h"
 #include "esp_mac.h"
 #include "utils.hpp"
 
-const char* HomeKitLock::TAG = "HomeKitBridge";
-static HomeKitLock* s_instance = nullptr;
+const char* HomeKitGarageDoor::TAG = "HomeKitBridge";
+static HomeKitGarageDoor* s_instance = nullptr;
 
 static EventBus::Bus& event_bus = EventBus::Bus::instance();
 
 /**
- * @brief Construct the HomeKitLock singleton, register internal event publishers/subscribers, and store manager callbacks.
+ * @brief Construct the HomeKitGarageDoor singleton, register internal event publishers/subscribers, and store manager callbacks.
  *
  * Initializes the singleton instance, registers the internal HomeKit EventBus topic, and subscribes to internal HomeKit events required
  * to synchronize pairing code and battery-related characteristics. If a second instance is created, logs an error and restarts the device.
  *
  * @param conn_cb Callback invoked when connection status changes; receives an integer status code.
- * @param lockManager Reference to the LockManager used to control and query lock state.
+ * @param garageDoorManager Reference to the GarageDoorManager used to control and query garage door state.
  * @param configManager Reference to the ConfigManager used for configuration access.
  * @param readerDataManager Reference to the ReaderDataManager used to manage reader/issuer data.
  */
-HomeKitLock::HomeKitLock(std::function<void(int)> &conn_cb, LockManager& lockManager, ConfigManager& configManager, ReaderDataManager& readerDataManager)
-    : m_lockManager(lockManager),
+HomeKitGarageDoor::HomeKitGarageDoor(std::function<void(int)> &conn_cb, GarageDoorManager& garageDoorManager, ConfigManager& configManager, ReaderDataManager& readerDataManager)
+    : m_garageDoorManager(garageDoorManager),
       m_configManager(configManager),
       m_readerDataManager(readerDataManager),
       conn_cb(conn_cb),
@@ -85,7 +85,7 @@ HomeKitLock::HomeKitLock(std::function<void(int)> &conn_cb, LockManager& lockMan
  * @param info  Event-specific data; used for logging the network interface
  *              descriptor when the event is ARDUINO_EVENT_ETH_GOT_IP.
  */
-void HomeKitLock::ethEventHandler(arduino_event_id_t event, arduino_event_info_t info) {
+void HomeKitGarageDoor::ethEventHandler(arduino_event_id_t event, arduino_event_info_t info) {
   uint8_t mac[6] = { 0, 0, 0, 0, 0, 0 };
   std::string macStr;
   switch (event) {

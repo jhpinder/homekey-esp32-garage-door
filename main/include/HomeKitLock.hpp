@@ -14,31 +14,31 @@ namespace Service
   };
 }
 
-class LockManager;
+class GarageDoorManager;
 class ConfigManager;
 class ReaderDataManager;
 namespace espConfig { struct misc_config_t; };
 
-class HomeKitLock {
+class HomeKitGarageDoor {
 public:
-    HomeKitLock(std::function<void(int)> &conn_cb, LockManager& lockManager, ConfigManager& configManager, ReaderDataManager& readerDataManager);
+    HomeKitGarageDoor(std::function<void(int)> &conn_cb, GarageDoorManager& garageDoorManager, ConfigManager& configManager, ReaderDataManager& readerDataManager);
     /**
  * @brief Unsubscribes HomeKitLock from its EventBus topics.
  *
- * Ensures the instance's subscriptions for lock state changes and HomeKit events are removed from the global EventBus when the object is destroyed.
+ * Ensures the instance's subscriptions for garage door state changes and HomeKit events are removed from the global EventBus when the object is destroyed.
  */
-~HomeKitLock() {EventBus::Bus::instance().unsubscribe(m_lock_state_changed);EventBus::Bus::instance().unsubscribe(m_hk_event);}
+~HomeKitGarageDoor() {EventBus::Bus::instance().unsubscribe(m_door_state_changed);EventBus::Bus::instance().unsubscribe(m_hk_event);}
     void begin();
-    void updateLockState(int currentState, int targetState);
+    void updateDoorState(int currentState, int targetState);
     void updateBatteryStatus(uint8_t batteryLevel, bool isLow);
 
 private:
-    SpanCharacteristic* m_lockCurrentState;
-    SpanCharacteristic* m_lockTargetState;
+    SpanCharacteristic* m_doorCurrentState;
+    SpanCharacteristic* m_doorTargetState;
     SpanCharacteristic* m_statusLowBattery;
     SpanCharacteristic* m_batteryLevel;
 
-    LockManager& m_lockManager;
+    GarageDoorManager& m_garageDoorManager;
     ConfigManager& m_configManager;
     ReaderDataManager& m_readerDataManager;
 
@@ -55,7 +55,7 @@ private:
 
     static const char* TAG;
     const EventBus::TopicHandle bus_topic;
-    EventBus::SubscriberHandle m_lock_state_changed;
+    EventBus::SubscriberHandle m_door_state_changed;
     EventBus::SubscriberHandle m_hk_event;
 
     struct NFCAIS : Service::AccessoryInformation {
@@ -64,11 +64,12 @@ private:
     struct LockManagementService : Service::LockManagement {
       LockManagementService();
     };
-    struct LockMechanismService : Service::LockMechanism {
-      LockManager& m_lockManager;
-      SpanCharacteristic* m_lockTargetState;
-      SpanCharacteristic* m_lockCurrentState;
-      LockMechanismService(HomeKitLock& bridge, LockManager& lockManager);
+    struct GarageDoorOpenerService : Service::GarageDoorOpener {
+      GarageDoorManager& m_garageDoorManager;
+      SpanCharacteristic* m_doorTargetState;
+      SpanCharacteristic* m_doorCurrentState;
+      SpanCharacteristic* m_obstructionDetected;
+      GarageDoorOpenerService(HomeKitGarageDoor& bridge, GarageDoorManager& garageDoorManager);
       boolean update() override;
     };
     struct NFCAccessService : Service::NFCAccess {
@@ -78,6 +79,6 @@ private:
         boolean update() override;
     };
     struct PhysicalLockBatteryService : Service::BatteryService {
-        PhysicalLockBatteryService(HomeKitLock& bridge);
+        PhysicalLockBatteryService(HomeKitGarageDoor& bridge);
     };
 };

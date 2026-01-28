@@ -1,7 +1,7 @@
 #include "config.hpp"
 #include "eventStructs.hpp"
 #include "HomeKitLock.hpp"
-#include "LockManager.hpp"
+#include "GarageDoorManager.hpp"
 #include "ReaderDataManager.hpp"
 #include "esp_mac.h"
 #include "HK_HomeKit.h"
@@ -50,8 +50,8 @@ Service::NFCAccess::NFCAccess() : SpanService{ "266","NFCAccess",true } {
  *               - deviceName: accessory Name characteristic value.
  *               - hk_key_color: index into hk_color_vals to choose the HardwareFinish TLV.
  */
-HomeKitLock::NFCAIS::NFCAIS(const espConfig::misc_config_t& config) {
-    ESP_LOGI(HomeKitLock::TAG, "Configuring NFCAccessoryInformation");
+HomeKitGarageDoor::NFCAIS::NFCAIS(const espConfig::misc_config_t& config) {
+    ESP_LOGI(HomeKitGarageDoor::TAG, "Configuring NFCAccessoryInformation");
     opt.push_back(&_CUSTOM_HardwareFinish);
     new Characteristic::Identify();
     new Characteristic::Manufacturer("rednblkx");
@@ -67,7 +67,7 @@ HomeKitLock::NFCAIS::NFCAIS(const espConfig::misc_config_t& config) {
 
     size_t color_index = config.hk_key_color;
     if (color_index >= hk_color_vals.size()) {
-        ESP_LOGW(HomeKitLock::TAG, "Invalid hk_key_color index %d. Defaulting to 0.", color_index);
+        ESP_LOGW(HomeKitGarageDoor::TAG, "Invalid hk_key_color index %d. Defaulting to 0.", color_index);
         color_index = 0;
     }
     std::array<uint8_t, 6> color_buf = hk_color_vals[color_index];
@@ -82,54 +82,55 @@ HomeKitLock::NFCAIS::NFCAIS(const espConfig::misc_config_t& config) {
  * Creates and registers the Lock Control Point and Version characteristics required
  * by the Lock Management service.
  */
-HomeKitLock::LockManagementService::LockManagementService() {
-    ESP_LOGI(HomeKitLock::TAG, "Configuring LockManagement");
+HomeKitGarageDoor::LockManagementService::LockManagementService() {
+    ESP_LOGI(HomeKitGarageDoor::TAG, "Configuring LockManagement");
     new Characteristic::LockControlPoint();
     new Characteristic::Version();
 };
 
 /**
- * @brief Set up HomeKit lock characteristics and announce the initial lock state.
+ * @brief Set up HomeKit garage door characteristics and announce the initial door state.
  *
- * Creates LockCurrentState and LockTargetState characteristics, assigns them into the provided HomeKit bridge,
- * and publishes an initial override-state event that contains the current and target lock states with the source
+ * Creates DoorCurrentState, DoorTargetState, and ObstructionDetected characteristics, assigns them into the provided HomeKit bridge,
+ * and publishes an initial override-state event that contains the current and target door states with the source
  * set to HOMEKIT.
  *
  * @param bridge HomeKit bridge whose characteristic pointers will be set to the newly created characteristics.
- * @param lockManager Lock manager used to obtain the current and target lock state values and the HOMEKIT source identifier.
+ * @param garageDoorManager Garage door manager used to obtain the current and target door state values and the HOMEKIT source identifier.
  */
-HomeKitLock::LockMechanismService::LockMechanismService(HomeKitLock& bridge, LockManager& lockManager) : m_lockManager(lockManager) {
-    ESP_LOGI(HomeKitLock::TAG, "Configuring LockMechanism");
-    m_lockCurrentState = bridge.m_lockCurrentState = new Characteristic::LockCurrentState(m_lockManager.getCurrentState(), true);
-    m_lockTargetState = bridge.m_lockTargetState = new Characteristic::LockTargetState(m_lockManager.getTargetState(), true);
-    EventLockState s{
-      .currentState = static_cast<uint8_t>(m_lockCurrentState->getNewVal()),
-      .targetState = static_cast<uint8_t>(m_lockTargetState->getNewVal()),
-      .source = LockManager::HOMEKIT
+HomeKitGarageDoor::GarageDoorOpenerService::GarageDoorOpenerService(HomeKitGarageDoor& bridge, GarageDoorManager& garageDoorManager) : m_garageDoorManager(garageDoorManager) {
+    ESP_LOGI(HomeKitGarageDoor::TAG, "Configuring GarageDoorOpener");
+    m_doorCurrentState = bridge.m_doorCurrentState = new Characteristic::CurrentDoorState(m_garageDoorManager.getCurrentState(), true);
+    m_doorTargetState = bridge.m_doorTargetState = new Characteristic::TargetDoorState(m_garageDoorManager.getTargetState(), true);
+    m_obstructionDetected = new Characteristic::ObstructionDetected(false, true);
+    EventDoorState s{
+      .currentState = static_cast<uint8_t>(m_doorCurrentState->getNewVal()),
+      .targetState = static_cast<uint8_t>(m_doorTargetState->getNewVal()),
+      .source = GarageDoorManager::HOMEKIT
     };
     std::vector<uint8_t> d;
     alpaca::serialize(s, d);
-    event_bus.publish({event_bus.get_topic(LOCK_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+    event_bus.publish({event_bus.get_topic(DOOR_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
 }
 /**
- * @brief Notifies the system when the HomeKit lock target state changes.
+ * @brief Notifies the system when the HomeKit garage door target state changes.
  *
- * If the LockTargetState characteristic was updated, serializes an EventLockState
+ * If the TargetDoorState characteristic was updated, serializes an EventDoorState
  * containing the current state, the new target state, and source HOMEKIT, then
- * publishes it on the LOCK_T_STATE_CHANGED event topic.
+ * publishes it on the DOOR_T_STATE_CHANGED event topic.
  *
  * @return boolean `true` on completion.
  */
-boolean HomeKitLock::LockMechanismService::update() {
-    if (m_lockTargetState->updated()) {
-      EventLockState s{
-        .currentState = static_cast<uint8_t>(m_lockCurrentState->getNewVal()),
-        .targetState = static_cast<uint8_t>(m_lockTargetState->getNewVal()),
-        .source = LockManager::HOMEKIT
+boolean HomeKitGarageDoor::GarageDoorOpenerService::update() {
+    if (m_doorTargetState->updated()) {
+      EventDoorState s{
+        .currentState = static_cast<uint8_t>(m_doorCurrentState->getNewVal()),
+        .targetState = static_cast<uint8_t>(m_doorTargetState->getNewVal()),
+        .source = GarageDoorManager::HOMEKIT
       };
       std::vector<uint8_t> d;
       alpaca::serialize(s, d);
-      event_bus.publish({event_bus.get_topic(LOCK_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+      event_bus.publish({event_bus.get_topic(DOOR_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
     }
     return true;
 }
@@ -143,8 +144,8 @@ boolean HomeKitLock::LockMechanismService::update() {
  *
  * @param readerDataManager Reference to the ReaderDataManager used to persist and manage NFC reader data.
  */
-HomeKitLock::NFCAccessService::NFCAccessService(ReaderDataManager& readerDataManager) : m_readerDataManager(readerDataManager) {
-    ESP_LOGI(HomeKitLock::TAG, "Configuring NFCAccess");
+HomeKitGarageDoor::NFCAccessService::NFCAccessService(ReaderDataManager& readerDataManager) : m_readerDataManager(readerDataManager) {
+    ESP_LOGI(HomeKitGarageDoor::TAG, "Configuring NFCAccess");
     new Characteristic::ConfigurationState();
     TLV8 conf(nullptr, 0);
     conf.add(0x01, 0x10); conf.add(0x02, 0x10);
@@ -158,7 +159,7 @@ HomeKitLock::NFCAccessService::NFCAccessService(ReaderDataManager& readerDataMan
  *
  * @return `true` if the update cycle completed, `false` otherwise.
  */
-boolean HomeKitLock::NFCAccessService::update() {
+boolean HomeKitGarageDoor::NFCAccessService::update() {
     if (!m_nfcControlPoint->updated()) return true;
     TLV8 ctrlData(nullptr, 0);
     m_nfcControlPoint->getNewTLV(ctrlData);
@@ -184,13 +185,13 @@ boolean HomeKitLock::NFCAccessService::update() {
  * @brief Configure battery-related HomeKit characteristics for the bridge.
  *
  * Initializes the bridge's StatusLowBattery and BatteryLevel characteristics and assigns them
- * to the HomeKitLock instance.
+ * to the HomeKitGarageDoor instance.
  *
- * @param bridge The HomeKitLock instance to configure; its `m_statusLowBattery` is set to 0
+ * @param bridge The HomeKitGarageDoor instance to configure; its `m_statusLowBattery` is set to 0
  *               and its `m_batteryLevel` is set to 100. 
  */
-HomeKitLock::PhysicalLockBatteryService::PhysicalLockBatteryService(HomeKitLock& bridge) {
-    ESP_LOGI(HomeKitLock::TAG, "Configuring PhysicalLockBattery");
+HomeKitGarageDoor::PhysicalLockBatteryService::PhysicalLockBatteryService(HomeKitGarageDoor& bridge) {
+    ESP_LOGI(HomeKitGarageDoor::TAG, "Configuring PhysicalLockBattery");
     bridge.m_statusLowBattery = new Characteristic::StatusLowBattery(0, true);
     bridge.m_batteryLevel = new Characteristic::BatteryLevel(100, true);
 }
