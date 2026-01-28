@@ -1,7 +1,7 @@
 #include "fmt/ranges.h"
 #include "config.hpp"
 #include "MqttManager.hpp"
-#include "LockManager.hpp"
+#include "GarageDoorManager.hpp"
 #include "ConfigManager.hpp"
 #include <cstdint>
 #include <cstdlib>
@@ -46,7 +46,7 @@ MqttManager::~MqttManager() {
        esp_mqtt_client_destroy(m_client);
        m_client = nullptr;
    }
-  event_bus.unsubscribe(m_lock_state_changed);
+  event_bus.unsubscribe(m_door_state_changed);
   event_bus.unsubscribe(m_alt_action);
   event_bus.unsubscribe(m_nfc_event);
 }
@@ -66,14 +66,14 @@ bool MqttManager::begin(std::string deviceID) {
         return false;
     }
 
-    m_lock_state_changed = event_bus.subscribe(event_bus.get_topic(LOCK_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), [&](const EventBus::Event& event, void* context){
+    m_door_state_changed = event_bus.subscribe(event_bus.get_topic(DOOR_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), [&](const EventBus::Event& event, void* context){
       if(event.payload_size == 0 || event.payload == nullptr) return;
       std::span<const uint8_t> payload(static_cast<const uint8_t*>(event.payload), event.payload_size);
       std::error_code ec;
-      EventLockState s = alpaca::deserialize<EventLockState>(payload, ec);
-      if(ec) { ESP_LOGE(TAG, "Failed to deserialize lock state event: %s", ec.message().c_str()); return; }
-      ESP_LOGD(TAG, "Received lock state event: %d -> %d", s.currentState, s.targetState);
-      if(!ec) publishLockState(s.currentState, s.targetState);
+      EventDoorState s = alpaca::deserialize<EventDoorState>(payload, ec);
+      if(ec) { ESP_LOGE(TAG, "Failed to deserialize door state event: %s", ec.message().c_str()); return; }
+      ESP_LOGD(TAG, "Received door state event: %d -> %d", s.currentState, s.targetState);
+      if(!ec) publishDoorState(s.currentState, s.targetState);
     });
     m_alt_action = event_bus.subscribe(event_bus.get_topic(HARDWARE_ALT_ACTION_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), [&](const EventBus::Event& event, void* context){
       publish(m_mqttConfig.hkAltActionTopic, std::to_string(event.data));
@@ -321,8 +321,8 @@ void MqttManager::onConnected() {
 /**
  * @brief Translate received MQTT command messages into internal EventBus events.
  *
- * Processes configured MQTT command topics (lock state/target/current/custom and battery level)
- * and publishes the corresponding EventLockState or HomeKit events onto the EventBus.
+ * Processes configured MQTT command topics (door state/target/current/custom and battery level)
+ * and publishes the corresponding EventDoorState or HomeKit events onto the EventBus.
  *
  * @param topic MQTT topic of the received message (used to determine the command).
  * @param data Payload of the received message as a string (interpreted per-topic).
@@ -338,92 +338,94 @@ void MqttManager::onData(const std::string& topic, const std::string& data) {
     };
 
     if (topic == m_mqttConfig.lockStateCmd) {
-      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid lockStateCmd payload: %s", data.c_str()); return; }
-      EventLockState s{
+      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid doorStateCmd payload: %s", data.c_str()); return; }
+      EventDoorState s{
         .currentState = v,
         .targetState = v,
-        .source = LockManager::MQTT
+        .source = GarageDoorManager::MQTT
       };
       std::vector<uint8_t> d;
       alpaca::serialize(s, d);
-      event_bus.publish({event_bus.get_topic(LOCK_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+      event_bus.publish({event_bus.get_topic(DOOR_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
     } else if (topic == m_mqttConfig.lockTStateCmd) {
-      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid lockTStateCmd payload: %s", data.c_str()); return; }
-      EventLockState s{
-        .currentState = LockManager::UNKNOWN,
+      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid doorTStateCmd payload: %s", data.c_str()); return; }
+      EventDoorState s{
+        .currentState = GarageDoorManager::UNKNOWN,
         .targetState = v,
-        .source = LockManager::MQTT
+        .source = GarageDoorManager::MQTT
       };
       std::vector<uint8_t> d;
       alpaca::serialize(s, d);
-      event_bus.publish({event_bus.get_topic(LOCK_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+      event_bus.publish({event_bus.get_topic(DOOR_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
     } else if (topic == m_mqttConfig.lockCStateCmd) {
-      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid lockCStateCmd payload: %s", data.c_str()); return; }
-      EventLockState s{
+      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid doorCStateCmd payload: %s", data.c_str()); return; }
+      EventDoorState s{
         .currentState = v,
-        .targetState = LockManager::UNKNOWN,
-        .source = LockManager::MQTT
+        .targetState = GarageDoorManager::UNKNOWN,
+        .source = GarageDoorManager::MQTT
       };
       std::vector<uint8_t> d;
       alpaca::serialize(s, d);
-      event_bus.publish({event_bus.get_topic(LOCK_UPDATE_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+      event_bus.publish({event_bus.get_topic(DOOR_UPDATE_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
     } else if (m_mqttConfig.lockEnableCustomState &&
                topic == m_mqttConfig.lockCustomStateCmd) {
-      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid lockCStateCmd payload: %s", data.c_str()); return; }
+      uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid doorCStateCmd payload: %s", data.c_str()); return; }
+      // Map custom states to garage door states
+      // C_UNLOCKING -> OPENING, C_LOCKING -> CLOSING, C_UNLOCKED -> OPEN, C_LOCKED -> CLOSED
       if (m_mqttConfig.customLockStates.at("C_UNLOCKING") == v) {
-        EventLockState s{
-          .currentState = LockManager::UNKNOWN,
-          .targetState = LockManager::UNLOCKED,
-          .source = LockManager::MQTT
+        EventDoorState s{
+          .currentState = GarageDoorManager::UNKNOWN,
+          .targetState = GarageDoorManager::OPEN,
+          .source = GarageDoorManager::MQTT
         };
         std::vector<uint8_t> d;
         alpaca::serialize(s, d);
-        event_bus.publish({event_bus.get_topic(LOCK_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+        event_bus.publish({event_bus.get_topic(DOOR_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
       } else if (m_mqttConfig.customLockStates.at("C_LOCKING") == v) {
-        EventLockState s{
-          .currentState = LockManager::UNKNOWN,
-          .targetState = LockManager::LOCKED,
-          .source = LockManager::MQTT
+        EventDoorState s{
+          .currentState = GarageDoorManager::UNKNOWN,
+          .targetState = GarageDoorManager::CLOSED,
+          .source = GarageDoorManager::MQTT
         };
         std::vector<uint8_t> d;
         alpaca::serialize(s, d);
-        event_bus.publish({event_bus.get_topic(LOCK_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+        event_bus.publish({event_bus.get_topic(DOOR_T_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
       } else if (m_mqttConfig.customLockStates.at("C_UNLOCKED") == v) {
-        EventLockState s{
-          .currentState = LockManager::UNLOCKED,
-          .targetState = LockManager::UNLOCKED,
-          .source = LockManager::MQTT
+        EventDoorState s{
+          .currentState = GarageDoorManager::OPEN,
+          .targetState = GarageDoorManager::OPEN,
+          .source = GarageDoorManager::MQTT
         };
         std::vector<uint8_t> d;
         alpaca::serialize(s, d);
-        event_bus.publish({event_bus.get_topic(LOCK_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+        event_bus.publish({event_bus.get_topic(DOOR_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
       } else if (m_mqttConfig.customLockStates.at("C_LOCKED") == v) {
-        EventLockState s{
-          .currentState = LockManager::LOCKED,
-          .targetState = LockManager::LOCKED,
-          .source = LockManager::MQTT
+        EventDoorState s{
+          .currentState = GarageDoorManager::CLOSED,
+          .targetState = GarageDoorManager::CLOSED,
+          .source = GarageDoorManager::MQTT
         };
         std::vector<uint8_t> d;
         alpaca::serialize(s, d);
-        event_bus.publish({event_bus.get_topic(LOCK_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+        event_bus.publish({event_bus.get_topic(DOOR_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
       } else if (m_mqttConfig.customLockStates.at("C_JAMMED") == v) {
-        EventLockState s{
-          .currentState = LockManager::JAMMED,
-          .targetState = LockManager::JAMMED,
-          .source = LockManager::MQTT
+        EventDoorState s{
+          .currentState = GarageDoorManager::STOPPED,
+          .targetState = GarageDoorManager::STOPPED,
+          .source = GarageDoorManager::MQTT
         };
         std::vector<uint8_t> d;
         alpaca::serialize(s, d);
-        event_bus.publish({event_bus.get_topic(LOCK_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+        event_bus.publish({event_bus.get_topic(DOOR_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
       } else if (m_mqttConfig.customLockStates.at("C_UNKNOWN") == v) {
-        EventLockState s{
-          .currentState = LockManager::UNKNOWN,
-          .targetState = LockManager::UNKNOWN,
-          .source = LockManager::MQTT
+        EventDoorState s{
+          .currentState = GarageDoorManager::UNKNOWN,
+          .targetState = GarageDoorManager::UNKNOWN,
+          .source = GarageDoorManager::MQTT
         };
         std::vector<uint8_t> d;
         alpaca::serialize(s, d);
-        event_bus.publish({event_bus.get_topic(LOCK_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+        event_bus.publish({event_bus.get_topic(DOOR_O_STATE_CHANGED).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
       }
     } else if (topic == m_mqttConfig.btrLvlCmdTopic) { 
         uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid btrLvlCmdTopic payload: %s", data.c_str()); return; }
@@ -442,24 +444,16 @@ void MqttManager::onData(const std::string& topic, const std::string& data) {
 }
 
 /**
- * @brief Publish the lock's current/target state to the configured MQTT state topic.
+ * @brief Publish the door's current/target state to the configured MQTT state topic.
  *
- * Publishes a string representation of the lock state to the MQTT topic configured in m_mqttConfig.lockStateTopic.
- * If the current state differs from the target state, the published value indicates an in-transition state
- * ("locking" or "unlocking"); otherwise the numeric current state is published. The message is sent with QoS 0
- * and retained.
+ * Publishes a string representation of the door state to the MQTT topic configured in m_mqttConfig.lockStateTopic.
+ * The numeric current state is published. The message is sent with QoS 0 and retained.
  *
- * @param currentState Numeric code representing the lock's current state.
- * @param targetState Numeric code representing the lock's target state.
+ * @param currentState Numeric code representing the door's current state (0=Open, 1=Closed, 2=Opening, 3=Closing, 4=Stopped).
+ * @param targetState Numeric code representing the door's target state (0=Open, 1=Closed).
  */
-
-void MqttManager::publishLockState(const int currentState, const int targetState) {
-    std::string stateStr;
-    if (currentState != targetState) {
-        stateStr = (targetState == LockManager::UNLOCKED) ? std::to_string(LockManager::UNLOCKING) : std::to_string(LockManager::LOCKING);
-    } else {
-        stateStr = std::to_string(currentState);
-    }
+void MqttManager::publishDoorState(const int currentState, const int targetState) {
+    std::string stateStr = std::to_string(currentState);
     publish(m_mqttConfig.lockStateTopic, stateStr, 0, true);
 }
 
@@ -540,27 +534,29 @@ void MqttManager::publishHassDiscovery() {
     cJSON_AddStringToObject(device, "configuration_url", fmt::format("http://{}.local", macStr).c_str());
     cJSON_AddStringToObject(device, "serial_number", macStr.c_str());
 
-    cJSON *lockPayload = cJSON_CreateObject();
-    cJSON_AddStringToObject(lockPayload, "name", "Lock");
-    cJSON_AddStringToObject(lockPayload, "unique_id", deviceID.c_str());
-    cJSON_AddItemToObject(lockPayload, "device", cJSON_Duplicate(device, true));
-    cJSON_AddStringToObject(lockPayload, "state_topic", m_mqttConfig.lockStateTopic.c_str());
-    cJSON_AddStringToObject(lockPayload, "command_topic", m_mqttConfig.lockTStateCmd.c_str());
-    cJSON_AddStringToObject(lockPayload, "payload_lock", std::to_string(LockManager::LOCKED).c_str());
-    cJSON_AddStringToObject(lockPayload, "payload_unlock", std::to_string(LockManager::UNLOCKED).c_str());
-    cJSON_AddStringToObject(lockPayload, "state_locked", std::to_string(LockManager::LOCKED).c_str());
-    cJSON_AddStringToObject(lockPayload, "state_unlocked", std::to_string(LockManager::UNLOCKED).c_str());
-    cJSON_AddStringToObject(lockPayload, "state_locking", std::to_string(LockManager::LOCKING).c_str());
-    cJSON_AddStringToObject(lockPayload, "state_unlocking", std::to_string(LockManager::UNLOCKING).c_str());
-    cJSON_AddStringToObject(lockPayload, "state_jammed", std::to_string(LockManager::JAMMED).c_str());
-    cJSON_AddStringToObject(lockPayload, "availability_topic", m_mqttConfig.lwtTopic.c_str());
+    cJSON *doorPayload = cJSON_CreateObject();
+    cJSON_AddStringToObject(doorPayload, "name", "Garage Door");
+    cJSON_AddStringToObject(doorPayload, "unique_id", deviceID.c_str());
+    cJSON_AddItemToObject(doorPayload, "device", cJSON_Duplicate(device, true));
+    cJSON_AddStringToObject(doorPayload, "state_topic", m_mqttConfig.lockStateTopic.c_str());
+    cJSON_AddStringToObject(doorPayload, "command_topic", m_mqttConfig.lockTStateCmd.c_str());
+    cJSON_AddStringToObject(doorPayload, "device_class", "garage");
+    cJSON_AddStringToObject(doorPayload, "payload_open", std::to_string(GarageDoorManager::OPEN).c_str());
+    cJSON_AddStringToObject(doorPayload, "payload_close", std::to_string(GarageDoorManager::CLOSED).c_str());
+    cJSON_AddStringToObject(doorPayload, "payload_stop", std::to_string(GarageDoorManager::STOPPED).c_str());
+    cJSON_AddStringToObject(doorPayload, "state_open", std::to_string(GarageDoorManager::OPEN).c_str());
+    cJSON_AddStringToObject(doorPayload, "state_closed", std::to_string(GarageDoorManager::CLOSED).c_str());
+    cJSON_AddStringToObject(doorPayload, "state_opening", std::to_string(GarageDoorManager::OPENING).c_str());
+    cJSON_AddStringToObject(doorPayload, "state_closing", std::to_string(GarageDoorManager::CLOSING).c_str());
+    cJSON_AddStringToObject(doorPayload, "state_stopped", std::to_string(GarageDoorManager::STOPPED).c_str());
+    cJSON_AddStringToObject(doorPayload, "availability_topic", m_mqttConfig.lwtTopic.c_str());
 
-    char *payload_cstr = cJSON_Print(lockPayload);
+    char *payload_cstr = cJSON_Print(doorPayload);
     std::string payload(payload_cstr);
     free(payload_cstr);
-    std::string lockConfigTopic = "homeassistant/lock/" + m_mqttConfig.mqttClientId + "/lock/config";
-    publish(lockConfigTopic, payload, 1, true);
-    cJSON_Delete(lockPayload);
+    std::string doorConfigTopic = "homeassistant/cover/" + m_mqttConfig.mqttClientId + "/garage_door/config";
+    publish(doorConfigTopic, payload, 1, true);
+    cJSON_Delete(doorPayload);
 
     cJSON *issuerPayload = cJSON_CreateObject();
     cJSON_AddStringToObject(issuerPayload, "name", "HomeKey Issuer");

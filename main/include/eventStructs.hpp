@@ -4,10 +4,18 @@
 #include <vector>
 #include <serialization.hpp>
 
-#define LOCK_BUS_TOPIC "lock/stateChanged"
-#define LOCK_UPDATE_BUS_TOPIC "lock/updateState"
-#define LOCK_T_STATE_CHANGED "lock/targetStateChanged"
-#define LOCK_O_STATE_CHANGED "lock/overrideState"
+// Legacy lock topics (kept for compatibility but using door internally)
+#define LOCK_BUS_TOPIC "door/stateChanged"
+#define LOCK_UPDATE_BUS_TOPIC "door/updateState"
+#define LOCK_T_STATE_CHANGED "door/targetStateChanged"
+#define LOCK_O_STATE_CHANGED "door/overrideState"
+
+// Garage door specific topics
+#define DOOR_BUS_TOPIC "door/stateChanged"
+#define DOOR_UPDATE_BUS_TOPIC "door/updateState"
+#define DOOR_T_STATE_CHANGED "door/targetStateChanged"
+#define DOOR_O_STATE_CHANGED "door/overrideState"
+
 #define HK_BUS_TOPIC "homekit/internal"
 #define NFC_BUS_TOPIC "nfc/event"
 #define MQTT_BUS_TOPIC "mqtt/event"
@@ -15,7 +23,15 @@
 #define HARDWARE_ALT_ACTION_BUS_TOPIC "hardware/altAction"
 #define HARDWARE_CONFIG_BUS_TOPIC "hardware/gpioPinChanged"
 
+// Legacy struct for compatibility
 struct EventLockState {
+  uint8_t currentState = 255;
+  uint8_t targetState = 255;
+  uint8_t source = 0;
+};
+
+// Garage door state event
+struct EventDoorState {
   uint8_t currentState = 255;
   uint8_t targetState = 255;
   uint8_t source = 0;

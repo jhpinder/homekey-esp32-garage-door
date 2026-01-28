@@ -3,7 +3,7 @@
 #include "config.hpp"
 #include "eth_structs.hpp"
 #include "HomeKitLock.hpp"
-#include "LockManager.hpp"
+#include "GarageDoorManager.hpp"
 #include "NfcManager.hpp"
 #include "ConfigManager.hpp"
 #include "ReaderDataManager.hpp"
@@ -18,13 +18,13 @@
 #include "loggable_espidf.hpp"
 #include "WebSocketLogSinker.h"
 
-LockManager *lockManager;
+GarageDoorManager *garageDoorManager;
 ReaderDataManager *readerDataManager;
 ConfigManager *configManager;
 HardwareManager *hardwareManager;
 MqttManager *mqttManager;
 WebServerManager *webServerManager;
-HomeKitLock *homekitLock;
+HomeKitGarageDoor *homekitGarageDoor;
 NfcManager *nfcManager;
 
 std::function<void(int)> lambda = [](int status) {
@@ -42,7 +42,7 @@ using namespace loggable;
  *
  * Initializes the global runtime infrastructure (EventBus, Sinker), sets logging levels and Serial,
  * constructs and assigns global manager instances (ReaderDataManager, ConfigManager, WebServerManager,
- * HardwareManager, LockManager, MqttManager, HomeKitLock, NfcManager), reads NFC-related configuration,
+ * HardwareManager, GarageDoorManager, MqttManager, HomeKitGarageDoor, NfcManager), reads NFC-related configuration,
  * and starts managers that require explicit startup.
  *
  * @note This function allocates and assigns globals used across the application and invokes their
@@ -62,9 +62,9 @@ void setup() {
   webServerManager = new WebServerManager(*configManager, *readerDataManager);
   Sinker::instance().add_sinker(std::make_shared<loggable::WebSocketLogSinker>(webServerManager));
   hardwareManager = new HardwareManager(configManager->getConfig<espConfig::actions_config_t>());
-  lockManager = new LockManager(configManager->getConfig<espConfig::misc_config_t>(), configManager->getConfig<espConfig::actions_config_t>());
+  garageDoorManager = new GarageDoorManager(configManager->getConfig<espConfig::misc_config_t>(), configManager->getConfig<espConfig::actions_config_t>());
   mqttManager = new MqttManager(*configManager);
-  homekitLock = new HomeKitLock(lambda, *lockManager, *configManager, *readerDataManager);
+  homekitGarageDoor = new HomeKitGarageDoor(lambda, *garageDoorManager, *configManager, *readerDataManager);
   espConfig::misc_config_t miscConfig = configManager->getConfig<espConfig::misc_config_t>();
   static const char* TAG = "Main";
   if(miscConfig.nfcPinsPreset != 255){
@@ -115,8 +115,8 @@ void setup() {
     nfcManager->begin();
   }
   hardwareManager->begin();
-  homekitLock->begin();
-  lockManager->begin();
+  homekitGarageDoor->begin();
+  garageDoorManager->begin();
 }
 
 /**

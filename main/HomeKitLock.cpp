@@ -126,7 +126,7 @@ void HomeKitGarageDoor::ethEventHandler(arduino_event_id_t event, arduino_event_
  * - If a configuration requires a built-in EMAC but the build does not include
  *   CONFIG_ETH_USE_ESP32_EMAC, logs an error and does not initialize Ethernet.
  */
-void HomeKitLock::initializeETH(){
+void HomeKitGarageDoor::initializeETH(){
   const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
 
     if (!miscConfig.ethernetEnabled) {
@@ -203,19 +203,19 @@ void HomeKitLock::initializeETH(){
     }
 }
 /**
- * @brief Initialize HomeSpan, expose lock-related accessories/services, and register runtime callbacks.
+ * @brief Initialize HomeSpan, expose garage door opener accessories/services, and register runtime callbacks.
  *
- * Configures HomeSpan using settings from ConfigManager (pins, OTA password, port, host name suffix), initializes reader data handling, creates the lock accessory and its services/characteristics (including lock mechanism, management, NFC access, protocol/version, and optional physical battery service), installs developer debug commands, and registers controller and connection callbacks.
+ * Configures HomeSpan using settings from ConfigManager (pins, OTA password, port, host name suffix), initializes reader data handling, creates the garage door accessory and its services/characteristics (including garage door opener, management, NFC access, protocol/version, and optional physical battery service), installs developer debug commands, and registers controller and connection callbacks.
  */
-void HomeKitLock::begin() {
-    m_lock_state_changed = event_bus.subscribe(event_bus.get_topic(LOCK_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), [&](const EventBus::Event& event, void* context){
+void HomeKitGarageDoor::begin() {
+    m_door_state_changed = event_bus.subscribe(event_bus.get_topic(DOOR_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), [&](const EventBus::Event& event, void* context){
         if(event.payload_size == 0 || event.payload == nullptr) return;
         std::span<const uint8_t> payload(static_cast<const uint8_t*>(event.payload), event.payload_size);
         std::error_code ec;
-        EventLockState s = alpaca::deserialize<EventLockState>(payload, ec);
-        if(ec) { ESP_LOGE(TAG, "Failed to deserialize EventLockState event: %s", ec.message().c_str()); return; }
-        ESP_LOGI(TAG, "Received lock state event: %d -> %d", m_lockTargetState->getVal(), s.targetState);
-        updateLockState(s.currentState, s.targetState);
+        EventDoorState s = alpaca::deserialize<EventDoorState>(payload, ec);
+        if(ec) { ESP_LOGE(TAG, "Failed to deserialize EventDoorState event: %s", ec.message().c_str()); return; }
+        ESP_LOGI(TAG, "Received door state event: %d -> %d", m_doorTargetState->getVal(), s.targetState);
+        updateDoorState(s.currentState, s.targetState);
     });
     const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
     const auto& app_version = esp_app_get_description()->version;
@@ -236,14 +236,14 @@ void HomeKitLock::begin() {
 
     initializeETH();
 
-    homeSpan.begin(Category::Locks, miscConfig.deviceName.c_str(), "HK-", "HomeKey-ESP32");
+    homeSpan.begin(Category::GarageDoorOpeners, "HomeKey Garage Door", "HK-", "HomeKey-ESP32");
 
     new SpanAccessory();
       new NFCAIS(miscConfig);
       new Service::HAPProtocolInformation();
       new Characteristic::Version();
       new LockManagementService();
-      new LockMechanismService(*this, m_lockManager);
+      new GarageDoorOpenerService(*this, m_garageDoorManager);
       new NFCAccessService(m_readerDataManager);
       if(miscConfig.proxBatEnabled) {
           new PhysicalLockBatteryService(*this);
@@ -257,7 +257,7 @@ void HomeKitLock::begin() {
 }
 
 /**
- * @brief Register developer/user debug commands for HomeKit lock operations.
+ * @brief Register developer/user debug commands for HomeKit garage door operations.
  *
  * Installs a set of SpanUserCommand handlers that allow interactive/debug control of
  * runtime behaviors and data related to HomeKey, logging, authentication flow,
@@ -272,7 +272,7 @@ void HomeKitLock::begin() {
  * - 'B' : Set battery level percentage.
  * - 'P' : Print registered HomeKey issuers (issuer IDs and public keys).
  */
-void HomeKitLock::setupDebugCommands() {
+void HomeKitGarageDoor::setupDebugCommands() {
     new SpanUserCommand('D', "Delete Home Key Data", [](const char* c) {
         s_instance->m_readerDataManager.deleteAllReaderData();
         ESP_LOGI(TAG, "HomeKey Reader Data deleted.");
@@ -309,14 +309,14 @@ void HomeKitLock::setupDebugCommands() {
       esp_log_level_set("PN532", level);
       esp_log_level_set("PN532_SPI", level);
       esp_log_level_set("ISO18013_SC", level);
-      esp_log_level_set("LockMechanism", level);
+      esp_log_level_set("GarageDoorOpener", level);
       esp_log_level_set("NFCAccess", level);
       esp_log_level_set("actions-config", level);
       esp_log_level_set("misc-config", level);
       esp_log_level_set("mqttconfig", level);
       esp_log_level_set("HardwareManager", level);
       esp_log_level_set("ReaderDataManager", level);
-      esp_log_level_set("LockManager", level);
+      esp_log_level_set("GarageDoorManager", level);
       esp_log_level_set("MqttManager", level);
       esp_log_level_set("WebServerManager", level);
       esp_log_level_set("ConfigManager", level);
@@ -393,20 +393,20 @@ void HomeKitLock::setupDebugCommands() {
 
 
 /**
- * @brief Update the accessory's current and target lock state characteristics.
+ * @brief Update the accessory's current and target door state characteristics.
  *
- * Applies the provided current and target lock state values to the corresponding HomeKit characteristics
+ * Applies the provided current and target door state values to the corresponding HomeKit characteristics
  * when those values differ from the characteristics' existing values.
  *
- * @param currentState The current lock state to set (use HAP lock state values appropriate for the platform).
- * @param targetState The desired/target lock state to set (use HAP lock target state values appropriate for the platform).
+ * @param currentState The current door state to set (use HAP door state values: 0=Open, 1=Closed, 2=Opening, 3=Closing, 4=Stopped).
+ * @param targetState The desired/target door state to set (use HAP target door state values: 0=Open, 1=Closed).
  */
-void HomeKitLock::updateLockState(int currentState, int targetState) {
-    if (m_lockCurrentState->getNewVal() != currentState) {
-        m_lockCurrentState->setVal(currentState);
+void HomeKitGarageDoor::updateDoorState(int currentState, int targetState) {
+    if (m_doorCurrentState->getNewVal() != currentState) {
+        m_doorCurrentState->setVal(currentState);
     }
-    if (m_lockTargetState->getNewVal() != targetState) {
-        m_lockTargetState->setVal(targetState);
+    if (m_doorTargetState->getNewVal() != targetState) {
+        m_doorTargetState->setVal(targetState);
     }
 }
 
@@ -420,7 +420,7 @@ void HomeKitLock::updateLockState(int currentState, int targetState) {
  * @param batteryLevel Battery charge percentage (0–100) to set on the accessory.
  * @param isLow True if the battery should be marked as low, false otherwise.
  */
-void HomeKitLock::updateBatteryStatus(uint8_t batteryLevel, bool isLow) {
+void HomeKitGarageDoor::updateBatteryStatus(uint8_t batteryLevel, bool isLow) {
     if (m_batteryLevel && m_batteryLevel->getVal() != batteryLevel) {
         m_batteryLevel->setVal(batteryLevel);
     }
@@ -432,10 +432,10 @@ void HomeKitLock::updateBatteryStatus(uint8_t batteryLevel, bool isLow) {
 /**
  * @brief Relay HomeSpan controller-list change notifications to the singleton instance.
  *
- * Invoked as a static callback; if a HomeKitLock singleton exists, forwards the event by calling
+ * Invoked as a static callback; if a HomeKitGarageDoor singleton exists, forwards the event by calling
  * the instance's controllerCallback() method.
  */
-void HomeKitLock::staticControllerCallback() {
+void HomeKitGarageDoor::staticControllerCallback() {
     if (s_instance) s_instance->controllerCallback();
 }
 
@@ -446,7 +446,7 @@ void HomeKitLock::staticControllerCallback() {
  *
  * @param status Connection status code forwarded to the callback.
  */
-void HomeKitLock::connectionEstablished(int status) {
+void HomeKitGarageDoor::connectionEstablished(int status) {
     if (s_instance) s_instance->conn_cb(status);
 }
 
@@ -460,7 +460,7 @@ void HomeKitLock::connectionEstablished(int status) {
  *
  * Side effects: may delete reader data, add issuer entries, and write data to NVS; logs success or failure.
  */
-void HomeKitLock::controllerCallback() {
+void HomeKitGarageDoor::controllerCallback() {
     ESP_LOGI(TAG, "HomeKit controller list changed.");
     if (HAPClient::nAdminControllers() == 0) {
         ESP_LOGW(TAG, "Last controller unpaired. Wiping HomeKey data.");

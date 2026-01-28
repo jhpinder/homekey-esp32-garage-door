@@ -1,5 +1,5 @@
 #include "HardwareManager.hpp"
-#include "LockManager.hpp"
+#include "GarageDoorManager.hpp"
 #include "Pixel.h"
 #include "config.hpp"
 #include "esp_timer.h"
@@ -37,10 +37,11 @@ HardwareManager::HardwareManager(const espConfig::actions_config_t& miscConfig)
     if(event.payload_size == 0 || event.payload == nullptr) return;
     std::span<const uint8_t> payload(static_cast<const uint8_t*>(event.payload), event.payload_size);
     std::error_code ec;
-    EventLockState s = alpaca::deserialize<EventLockState>(payload, ec);
-    if(ec) { ESP_LOGE(TAG, "Failed to deserialize lock state event: %s", ec.message().c_str()); return; }
+    EventDoorState s = alpaca::deserialize<EventDoorState>(payload, ec);
+    if(ec) { ESP_LOGE(TAG, "Failed to deserialize door state event: %s", ec.message().c_str()); return; }
     ESP_LOGD(TAG, "Received action event: %d -> %d", s.currentState, s.targetState);
-    setLockOutput(s.targetState);
+    // Note: For garage door, the GarageDoorManager handles the pulse control directly
+    // This handler is kept for feedback purposes
   });
   m_gpio_pin_event = event_bus.subscribe(event_bus.register_topic(HARDWARE_CONFIG_BUS_TOPIC), [&](const EventBus::Event& event, void* context){
     if(event.payload_size == 0 || event.payload == nullptr) return;
@@ -231,9 +232,9 @@ void HardwareManager::begin() {
 }
 
 /**
- * @brief Enqueue a desired lock state for the lock-control task to apply.
+ * @brief Enqueue a desired door state for the door-control task to apply.
  *
- * @param state Desired lock state (for example `LOCKED` or `UNLOCKED`) to be processed and applied by the manager.
+ * @param state Desired door state (for example `OPEN` or `CLOSED`) to be processed and applied by the manager.
  */
 
 void HardwareManager::setLockOutput(int state) {
@@ -381,35 +382,36 @@ void HardwareManager::lockControlTaskEntry(void* instance) {
 }
 
 /**
- * @brief Processes lock commands from the internal lock-control queue, drives the configured GPIO, and publishes the resulting lock state.
+ * @brief Processes door commands from the internal lock-control queue, drives the configured GPIO, and publishes the resulting door state.
  *
- * Waits for a lock state value from the internal queue; if a GPIO action pin is configured the function sets that pin to the configured lock or unlock level and publishes an EventLockState whose `currentState` equals the received state, `targetState` is `UNKNOWN`, and `source` is `INTERNAL` to the lock update topic. If no action pin is configured (pin value 255), the command is ignored.
+ * Note: For garage door operation, the GarageDoorManager handles direct pulse control on GPIO 2.
+ * This task is kept for legacy lock compatibility but the garage door uses momentary pulse control.
  */
 void HardwareManager::lockControlTask() {
     int receivedState;
     while (true) {
         if (xQueueReceive(m_lockControlQueue, &receivedState, portMAX_DELAY)) {
           if (m_miscConfig.gpioActionPin == 255) {
-              ESP_LOGI(TAG, "Received lock command but no action pin is configured.");
+              ESP_LOGI(TAG, "Received command but no action pin is configured.");
               continue;
           }
           
-          ESP_LOGI(TAG, "Setting lock output for state: %d", receivedState);
+          ESP_LOGI(TAG, "Setting output for state: %d", receivedState);
           gpio_hold_dis((gpio_num_t)m_miscConfig.gpioActionPin);
-          if (receivedState == LockManager::LOCKED) {
+          if (receivedState == GarageDoorManager::CLOSED) {
               digitalWrite(m_miscConfig.gpioActionPin, m_miscConfig.gpioActionLockState);
-          } else if (receivedState == LockManager::UNLOCKED) {
+          } else if (receivedState == GarageDoorManager::OPEN) {
               digitalWrite(m_miscConfig.gpioActionPin, m_miscConfig.gpioActionUnlockState);
           }
           gpio_hold_en((gpio_num_t)m_miscConfig.gpioActionPin);
-          EventLockState s{
+          EventDoorState s{
             .currentState = static_cast<uint8_t>(receivedState),
-            .targetState = LockManager::UNKNOWN,
-            .source = LockManager::INTERNAL
+            .targetState = GarageDoorManager::UNKNOWN,
+            .source = GarageDoorManager::INTERNAL
           };
           std::vector<uint8_t> d;
           alpaca::serialize(s, d);
-          event_bus.publish({event_bus.get_topic(LOCK_UPDATE_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
+          event_bus.publish({event_bus.get_topic(DOOR_UPDATE_BUS_TOPIC).value_or(EventBus::INVALID_TOPIC), 0, d.data(), d.size()});
         }
     }
 }

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-class LockManager;
+class GarageDoorManager;
 class ConfigManager;
 namespace espConfig { struct mqttConfig_t; struct mqtt_ssl_t;}
 
@@ -14,13 +14,12 @@ namespace espConfig { struct mqttConfig_t; struct mqtt_ssl_t;}
  *
  * This class handles the full lifecycle of the MQTT connection. It publishes device
  * state, reports events like NFC taps, and listens for commands from the MQTT broker
- * to control the lock.
+ * to control the garage door.
  */
 class MqttManager {
 public:
     /**
      * @brief Constructs the MqttManager.
-     * @param lockManager Reference to the core lock logic manager.
      * @param configManager Reference to the application configuration manager.
      */
      MqttManager(const ConfigManager& configManager);
@@ -44,12 +43,12 @@ public:
 
 private:
     /**
-      * @brief Publishes the current state of the lock.
+      * @brief Publishes the current state of the garage door.
       * Called by the main application loop when a state change is detected.
-      * @param currentState The current physical state of the lock.
-      * @param targetState The intended state of the lock.
+      * @param currentState The current physical state of the door.
+      * @param targetState The intended state of the door.
       */
-    void publishLockState(const int currentState, const int targetState);
+    void publishDoorState(const int currentState, const int targetState);
 
     /**
       * @brief Publishes a successful HomeKey authentication event.
@@ -93,7 +92,7 @@ private:
     bool m_sslConfigured;
     
     static const char* TAG;
-    EventBus::SubscriberHandle m_lock_state_changed;
+    EventBus::SubscriberHandle m_door_state_changed;
     EventBus::SubscriberHandle m_alt_action;
     EventBus::SubscriberHandle m_nfc_event;
 };

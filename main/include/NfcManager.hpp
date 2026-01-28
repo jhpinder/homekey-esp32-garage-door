@@ -10,7 +10,6 @@
 #include "pn532_cxx/pn532.hpp"
 #include "pn532_hal/spi.hpp"
 
-class LockManager;
 class HardwareManager;
 class ReaderDataManager;
 class MqttManager;
